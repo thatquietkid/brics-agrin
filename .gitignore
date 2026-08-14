@@ -7,6 +7,10 @@ venv/
 .pytest_cache/
 .ruff_cache/
 
+# uvicorn logs
+uvicorn.out
+uvicorn.err
+
 # Environment
 .env
 
