@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: brics-agrin-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agrin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agrin_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-agrin}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agrin} -d ${POSTGRES_DB:-agrin}"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.0
+    container_name: brics-agrin-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  postgres_data:
+  qdrant_data:

@@ -1,0 +1,95 @@
+from fastapi.testclient import TestClient
+import pytest
+
+from app import main
+
+
+@pytest.fixture
+def client():
+    return TestClient(main.app)
+
+
+def test_diagnose_returns_top3_mock(client):
+    resp = client.post(
+        "/v1/diagnose",
+        files={"file": ("leaf.jpg", b"fake-image-bytes", "image/jpeg")},
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["top3"]) == 3
+    for item in body["top3"]:
+        assert isinstance(item["class"], str)
+        assert 0.0 <= item["confidence"] <= 1.0
+
+
+def test_environment_returns_soil_and_weather(client):
+    resp = client.get("/v1/environment", params={"lat": 28.6, "long": 77.2})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["lat"] == 28.6
+    assert body["long"] == 77.2
+    assert "soil" in body
+    assert "weather" in body
+    assert body["soil"]["ph"] is not None
+    assert body["weather"]["temperature_c"] is not None
+
+
+def test_environment_rejects_missing_coordinates(client):
+    resp = client.get("/v1/environment")
+
+    assert resp.status_code == 422
+
+
+def test_environment_rejects_out_of_range_latitude(client):
+    resp = client.get("/v1/environment", params={"lat": 91.0, "long": 0.0})
+
+    assert resp.status_code == 422
+
+
+def test_advisory_returns_static_text(client):
+    resp = client.post(
+        "/v1/advisory",
+        json={"lat": 28.6, "long": 77.2, "language": "en", "crop": "wheat"},
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert isinstance(body["advisory"], str)
+    assert len(body["advisory"]) > 0
+    assert body["language"] == "en"
+
+
+def test_soil_models_returns_mock_summary(client):
+    resp = client.get("/v1/public/soil-models", params={"region": "punjab"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["region"] == "punjab"
+    assert "soil_health" in body
+
+
+def test_disease_alerts_accepts_and_echoes_with_id(client):
+    payload = {
+        "crop": "wheat",
+        "disease": "yellow rust",
+        "location": {"lat": 28.6, "long": 77.2},
+        "severity": "high",
+        "notes": "observed on north field",
+    }
+
+    resp = client.post("/v1/public/disease-alerts", json=payload)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["id"]  # generated UUID
+    assert body["received"]["crop"] == "wheat"
+    assert body["received"]["disease"] == "yellow rust"
+    assert body["status"] == "received"
+
+
+def test_disease_alerts_rejects_invalid_payload(client):
+    resp = client.post("/v1/public/disease-alerts", json={"crop": "wheat"})
+
+    assert resp.status_code == 422

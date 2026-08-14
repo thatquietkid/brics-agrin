@@ -87,6 +87,10 @@ Then open:
 - API docs: http://localhost:8000/docs
 - Health check: http://localhost:8000/healthz
 
+> **Troubleshooting — port 5432 already in use:** if the host already runs its own PostgreSQL on
+> 5432, the compose Postgres cannot publish there. Set `POSTGRES_PORT=5433` and update
+> `DATABASE_URL` to `localhost:5433` in your local `.env` (as done on this dev machine).
+
 ---
 
 ## Environment variables

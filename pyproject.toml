@@ -11,6 +11,7 @@ dependencies = [
     "pydantic-settings>=2.4",
     "alembic>=1.13",
     "httpx>=0.27",
+    "python-multipart>=0.0.9",
     "qdrant-client>=1.9,<2",
 ]
 
@@ -23,6 +24,9 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning",
+]
 
 [tool.ruff]
 line-length = 100
