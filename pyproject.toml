@@ -1,0 +1,28 @@
+[project]
+name = "brics-agrin"
+version = "0.1.0"
+description = "BRICS AgriN - Interoperable Digital Agriculture Network (modular monolith MVP)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0",
+    "psycopg2-binary>=2.9",
+    "pydantic-settings>=2.4",
+    "alembic>=1.13",
+    "httpx>=0.27",
+    "qdrant-client>=1.9,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
