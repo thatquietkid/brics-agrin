@@ -1,4 +1,26 @@
 services:
+  api:
+    build: .
+    container_name: brics-agrin-api
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-agrin}:${POSTGRES_PASSWORD:-agrin_dev_password}@postgres:5432/${POSTGRES_DB:-agrin}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      PUBLIC_API_KEY: ${PUBLIC_API_KEY:-dev_dpg_placeholder_key}
+      APP_ENV: ${APP_ENV:-development}
+      STORAGE_DIR: ${STORAGE_DIR:-storage}
+      SOILGRIDS_BASE_URL: ${SOILGRIDS_BASE_URL:-https://rest.isric.org/soilgrids/v2.0}
+      OPEN_METEO_BASE_URL: ${OPEN_METEO_BASE_URL:-https://api.open-meteo.com}
+      WEATHER_CACHE_TTL_HOURS: ${WEATHER_CACHE_TTL_HOURS:-3}
+      SOIL_CACHE_TTL_DAYS: ${SOIL_CACHE_TTL_DAYS:-30}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+
   postgres:
     image: postgis/postgis:16-3.4
     container_name: brics-agrin-postgres
