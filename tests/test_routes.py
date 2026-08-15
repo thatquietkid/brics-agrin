@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app import main
+from app.services import environmental_aggregator
 
 
 @pytest.fixture
@@ -23,7 +24,32 @@ def test_diagnose_returns_top3_mock(client):
         assert 0.0 <= item["confidence"] <= 1.0
 
 
-def test_environment_returns_soil_and_weather(client):
+def test_environment_returns_soil_and_weather(client, monkeypatch):
+    async def fake_get_environment(db, lat, long):
+        return {
+            "lat": lat,
+            "long": long,
+            "soil": {
+                "ph": 6.5,
+                "organic_carbon_percent": 0.78,
+                "nitrogen_ppm": 650.0,
+                "texture": "sandy loam",
+                "cached": True,
+            },
+            "weather": {
+                "temperature_c": 28.75,
+                "humidity_percent": 64.0,
+                "rainfall_mm": 12.5,
+                "soil_moisture_percent": 38.0,
+                "et0_mm": 6.2,
+                "daily_forecast": [],
+                "cached": True,
+            },
+            "fetched_at": "2026-08-16T12:00:00Z",
+        }
+
+    monkeypatch.setattr(environmental_aggregator, "get_environment", fake_get_environment)
+
     resp = client.get("/v1/environment", params={"lat": 28.6, "long": 77.2})
 
     assert resp.status_code == 200

@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
     public_api_key: str = "dev_dpg_placeholder_key"
+    soilgrids_base_url: str = "https://rest.isric.org/soilgrids/v2.0"
+    open_meteo_base_url: str = "https://api.open-meteo.com"
+    weather_cache_ttl_hours: int = 3
+    soil_cache_ttl_days: int = 30
 
 
 settings = Settings()

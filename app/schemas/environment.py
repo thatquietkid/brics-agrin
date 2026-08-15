@@ -1,6 +1,11 @@
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class EnvironmentQuery(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    long: float = Field(ge=-180, le=180)
 
 
 class SoilSample(BaseModel):
@@ -8,6 +13,15 @@ class SoilSample(BaseModel):
     organic_carbon_percent: float | None = None
     nitrogen_ppm: float | None = None
     texture: str | None = None
+    cached: bool = False
+
+
+class DailyForecast(BaseModel):
+    date: str
+    temperature_min_c: float
+    temperature_max_c: float
+    precipitation_mm: float
+    et0_mm: float
 
 
 class WeatherSample(BaseModel):
@@ -15,6 +29,9 @@ class WeatherSample(BaseModel):
     humidity_percent: float | None = None
     rainfall_mm: float | None = None
     soil_moisture_percent: float | None = None
+    et0_mm: float | None = None
+    daily_forecast: list[DailyForecast] = []
+    cached: bool = False
 
 
 class EnvironmentResponse(BaseModel):
