@@ -36,7 +36,7 @@ async def generate_advisory(request: AdvisoryRequest, db: Session = Depends(get_
                 )
             diag_data = {
                 "predicted_class": diag_record.predicted_class,
-                "confidence": diag_record.confidence,
+                "confidence": float(diag_record.confidence) if diag_record.confidence is not None else None,
                 "top3": diag_record.top3,
             }
         except ValueError:
@@ -106,9 +106,17 @@ async def generate_advisory(request: AdvisoryRequest, db: Session = Depends(get_
         advisory_text=rag_result["advisory"],
         language=request.language,
     )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
+    try:
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Failed to persist advisory record: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"error": "advisory_persistence_failed", "detail": str(e)},
+        )
 
     return AdvisoryResponse(
         advisory_id=str(record.id),

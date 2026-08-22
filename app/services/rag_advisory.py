@@ -1,6 +1,7 @@
 """Multilingual RAG & Advisory Engine Service."""
 
 import logging
+from decimal import Decimal
 from typing import Any
 
 from fastembed import TextEmbedding
@@ -93,6 +94,17 @@ def retrieve_fao_context(crop: str, disease: str | None = None, top_k: int = 3) 
         ]
 
 
+def _sanitize_for_json(obj: Any) -> Any:
+    """Recursively convert Decimal objects to float for JSON/JSONB compatibility."""
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, dict):
+        return {k: _sanitize_for_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_for_json(v) for v in obj]
+    return obj
+
+
 def build_context_payload(
     env_data: dict[str, Any],
     diag_data: dict[str, Any] | None,
@@ -107,7 +119,7 @@ def build_context_payload(
         "diagnostic": diag_data if diag_data else {"status": "no_image_diagnosis_provided"},
         "fao_guidance": fao_chunks,
     }
-    return payload
+    return _sanitize_for_json(payload)
 
 
 def build_advisory_prompt(context_payload: dict[str, Any], target_language: str) -> list[dict[str, str]]:

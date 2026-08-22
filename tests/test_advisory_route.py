@@ -1,5 +1,8 @@
+import json
+from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,6 +32,14 @@ def mock_db():
 @pytest.fixture
 def client(mock_db):
     main.app.dependency_overrides[get_db] = lambda: mock_db
+    yield TestClient(main.app)
+    main.app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def db_client(db):
+    """Client wired to a real Postgres session (skipped if DB unreachable)."""
+    main.app.dependency_overrides[get_db] = lambda: db
     yield TestClient(main.app)
     main.app.dependency_overrides.clear()
 
@@ -92,3 +103,133 @@ class TestAdvisoryRoute:
             assert resp.status_code == 503
             body = resp.json()
             assert body["detail"]["error"] == "environmental_data_unavailable"
+
+
+def _assert_no_decimals(obj):
+    assert not isinstance(obj, Decimal)
+    if isinstance(obj, dict):
+        for v in obj.values():
+            _assert_no_decimals(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            _assert_no_decimals(v)
+
+
+class TestAdvisoryDiagnosticChainRegression:
+    """Regression: Decimal confidence from diagnostic_records (Numeric column) must
+    never reach the JSONB context_payload — it crashes psycopg2 serialization with
+    'Object of type Decimal is not JSON serializable' -> HTTP 500."""
+
+    def test_diagnostic_chain_payload_is_json_safe(self, client, mock_db):
+        diag_id = uuid4()
+        diag_record = SimpleNamespace(
+            id=diag_id,
+            predicted_class="Squash___Powdery_mildew",
+            confidence=Decimal("0.9876"),
+            top3=[{"class": "Squash___Powdery_mildew", "confidence": 0.9876}],
+        )
+        # 1st .first() -> diagnostic lookup; 2nd .first() -> advisory cache miss
+        mock_db.query.return_value.filter.return_value.order_by.return_value.first.side_effect = [
+            diag_record,
+            None,
+        ]
+
+        # Patch below generate_farmer_advisory so the real RAG pipeline
+        # (incl. build_context_payload) runs against the Decimal confidence.
+        fao_chunks = [{"source_doc": "fao_general.md", "title": "FAO", "header": "h", "content": "c", "score": 0.9}]
+        with patch.object(environmental_aggregator, "get_environment", new_callable=AsyncMock) as mock_get_env, \
+             patch.object(rag_advisory, "retrieve_fao_context", return_value=fao_chunks) as mock_retrieve, \
+             patch.object(rag_advisory, "call_groq_llm", new_callable=AsyncMock) as mock_llm:
+            mock_get_env.return_value = {"soil": {"ph": 6.5}, "weather": {"temp": 25}}
+            mock_llm.return_value = "1. Apply sulfur spray."
+
+            resp = client.post(
+                "/v1/advisory",
+                json={
+                    "lat": 28.45488,
+                    "long": 77.253889,
+                    "diagnostic_id": str(diag_id),
+                    "crop": "squash",
+                    "language": "en",
+                },
+            )
+
+        assert resp.status_code == 200
+        record = mock_db.add.call_args[0][0]
+        assert isinstance(record, AdvisoryRecord)
+        assert str(record.diagnostic_id) == str(diag_id)
+        assert record.context_payload["diagnostic"]["predicted_class"] == "Squash___Powdery_mildew"
+        _assert_no_decimals(record.context_payload)
+
+    def test_diagnostic_chain_persists_to_real_jsonb(self, db_client, db):
+        diag_id = uuid4()
+        db.add(DiagnosticRecord(
+            id=diag_id,
+            image_path="storage/regression.jpg",
+            predicted_class="Squash___Powdery_mildew",
+            confidence=Decimal("0.9876"),
+            top3=[{"class": "Squash___Powdery_mildew", "confidence": 0.9876}],
+        ))
+        db.commit()
+
+        # Real generate_farmer_advisory runs; only retrieval + LLM are stubbed,
+        # so the JSONB INSERT exercises genuine psycopg2 serialization.
+        fao_chunks = [{"source_doc": "fao_general.md", "title": "FAO", "header": "h", "content": "c", "score": 0.9}]
+        with patch.object(environmental_aggregator, "get_environment", new_callable=AsyncMock) as mock_get_env, \
+             patch.object(rag_advisory, "retrieve_fao_context", return_value=fao_chunks), \
+             patch.object(rag_advisory, "call_groq_llm", new_callable=AsyncMock) as mock_llm:
+            mock_get_env.return_value = {"soil": {"ph": 6.5}, "weather": {"temp": 25}}
+            mock_llm.return_value = "1. Apply sulfur spray.\n2. Improve airflow."
+
+            resp = db_client.post(
+                "/v1/advisory",
+                json={
+                    "lat": 28.45488,
+                    "long": 77.253889,
+                    "diagnostic_id": str(diag_id),
+                    "crop": "squash",
+                    "language": "en",
+                },
+            )
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["crop"] == "squash"
+
+        row = db.query(AdvisoryRecord).filter(AdvisoryRecord.diagnostic_id == UUID(str(diag_id))).first()
+        assert row is not None
+        json.dumps(row.context_payload)  # must be JSON-serializable
+        assert row.context_payload["diagnostic"]["confidence"] == pytest.approx(0.9876)
+
+    def test_persistence_failure_returns_structured_500(self, client, mock_db):
+        diag_id = uuid4()
+        diag_record = SimpleNamespace(
+            id=diag_id,
+            predicted_class="Squash___Powdery_mildew",
+            confidence=Decimal("0.9876"),
+            top3=[],
+        )
+        mock_db.query.return_value.filter.return_value.order_by.return_value.first.side_effect = [
+            diag_record,
+            None,
+        ]
+        mock_db.commit.side_effect = RuntimeError("db write failed")
+
+        with patch.object(environmental_aggregator, "get_environment", new_callable=AsyncMock) as mock_get_env, \
+             patch.object(rag_advisory, "generate_farmer_advisory", new_callable=AsyncMock) as mock_generate:
+            mock_get_env.return_value = {"soil": {}, "weather": {}}
+            mock_generate.return_value = {
+                "crop": "squash",
+                "advisory": "text",
+                "language": "en",
+                "context_payload": {},
+                "sources": [],
+            }
+
+            resp = client.post(
+                "/v1/advisory",
+                json={"lat": 28.45488, "long": 77.253889, "diagnostic_id": str(diag_id), "language": "en"},
+            )
+
+        assert resp.status_code == 500
+        assert resp.json()["detail"]["error"] == "advisory_persistence_failed"
