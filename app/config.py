@@ -13,7 +13,8 @@ class Settings(BaseSettings):
     )
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str = ""
-    public_api_key: str = "dev_dpg_placeholder_key"
+    public_api_keys: str = ""
+    public_rate_limit_per_minute: int = 60
     soilgrids_base_url: str = "https://rest.isric.org/soilgrids/v2.0"
     open_meteo_base_url: str = "https://api.open-meteo.com"
     weather_cache_ttl_hours: int = 3

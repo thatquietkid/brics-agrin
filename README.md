@@ -119,14 +119,17 @@ uvicorn app.main:app --reload          # -> http://localhost:8000/docs
 
 ## API surface
 
-| Method | Route | Purpose | Behavior (as of Day 2) |
+| Method | Route | Purpose | Behavior (as of Day 6) |
 |---|---|---|---|
 | POST | `/v1/diagnose` | Upload leaf image, get disease prediction | Hardcoded top-3 mock JSON (Days 3-4) |
 | GET | `/v1/environment?lat=&long=` | Soil + weather for coordinates | **Real data** — SoilGrids + Open-Meteo, Postgres-cache-backed (see below) |
 | POST | `/v1/advisory` | Generate advisory from merged context | Static placeholder advisory (Days 3-6) |
-| GET | `/v1/public/soil-models?region=` | DPG: regional soil health summary | Mock summary JSON |
-| POST | `/v1/public/disease-alerts` | DPG: accept alert submission | Validate + echo back with generated ID |
+| GET | `/v1/public/soil-models?region=` | DPG: regional soil health summary | **Real aggregation** from `soil_cache`, region-bounded; `X-API-Key` required |
+| POST | `/v1/public/disease-alerts` | DPG: accept alert submission | **Real persistence** to `public_disease_alerts`; validated, rate-limited, `X-API-Key` required |
 | GET | `/healthz` | Liveness/readiness | `{status, db, qdrant}`; 503 if DB unreachable |
+
+For the DPG interop routes (`/v1/public/*`), see the integrator guide:
+[`docs/dpg-api-guide.md`](docs/dpg-api-guide.md) — auth, samples, and error codes.
 
 ### `/v1/environment` — environmental aggregator (Day 2)
 

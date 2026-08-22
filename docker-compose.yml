@@ -6,7 +6,8 @@ services:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-agrin}:${POSTGRES_PASSWORD:-agrin_dev_password}@postgres:5432/${POSTGRES_DB:-agrin}
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
-      PUBLIC_API_KEY: ${PUBLIC_API_KEY:-dev_dpg_placeholder_key}
+      PUBLIC_API_KEYS: ${PUBLIC_API_KEYS:-}
+      PUBLIC_RATE_LIMIT_PER_MINUTE: ${PUBLIC_RATE_LIMIT_PER_MINUTE:-60}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
       APP_ENV: ${APP_ENV:-development}
