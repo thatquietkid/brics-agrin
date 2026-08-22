@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     vision_labels_path: str = str(Path(__file__).parent / "ml_models" / "class_names.json")
     max_upload_size_mb: int = 10
     confidence_floor: float = 0.0
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
+    qdrant_collection: str = "fao_advisories"
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    default_language: str = "en"
 
 
 settings = Settings()
