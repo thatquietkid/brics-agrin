@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import numpy as np
 import pytest
-import rasterio
 import respx
+
+rasterio = pytest.importorskip("rasterio")
 from rasterio.io import MemoryFile
 
 from app.config import settings

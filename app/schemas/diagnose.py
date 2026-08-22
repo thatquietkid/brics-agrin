@@ -1,4 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field
+from uuid import UUID
 
 
 class DiagnosisPrediction(BaseModel):
@@ -9,5 +10,7 @@ class DiagnosisPrediction(BaseModel):
 
 
 class DiagnoseResponse(BaseModel):
+    diagnostic_id: UUID
     crop: str
+    image_path: str
     top3: list[DiagnosisPrediction]

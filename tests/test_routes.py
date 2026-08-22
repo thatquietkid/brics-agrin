@@ -1,16 +1,46 @@
 from fastapi.testclient import TestClient
 import pytest
+from unittest.mock import AsyncMock
+from sqlalchemy.orm import Session
 
 from app import main
-from app.services import environmental_aggregator
+from app.deps import get_db
+from app.services import environmental_aggregator, vision_inference
 
 
 @pytest.fixture
-def client():
-    return TestClient(main.app)
+def mock_db():
+    from unittest.mock import MagicMock
+    db = MagicMock(spec=Session)
+    db.add = MagicMock()
+    db.commit = MagicMock()
+    db.refresh = MagicMock(side_effect=lambda obj: setattr(obj, "id", "12345678-1234-5678-1234-567812345678"))
+    return db
 
 
-def test_diagnose_returns_top3_mock(client):
+@pytest.fixture
+def client(mock_db):
+    main.app.dependency_overrides[get_db] = lambda: mock_db
+    yield TestClient(main.app)
+    main.app.dependency_overrides.clear()
+
+
+def test_diagnose_returns_top3_mock(client, mock_db, monkeypatch):
+    mock_result = {
+        "predicted_class": "Tomato_healthy",
+        "confidence": 0.95,
+        "top3": [
+            {"class": "Tomato_healthy", "confidence": 0.95},
+            {"class": "Tomato_Early_blight", "confidence": 0.03},
+            {"class": "Tomato_Late_blight", "confidence": 0.02},
+        ],
+    }
+
+    async def fake_diagnose_image(image_bytes):
+        return mock_result
+
+    monkeypatch.setattr(vision_inference, "diagnose_image", fake_diagnose_image)
+
     resp = client.post(
         "/v1/diagnose",
         files={"file": ("leaf.jpg", b"fake-image-bytes", "image/jpeg")},
@@ -18,10 +48,17 @@ def test_diagnose_returns_top3_mock(client):
 
     assert resp.status_code == 200
     body = resp.json()
+    assert "diagnostic_id" in body
+    assert body["crop"] == "tomato"
+    assert "image_path" in body
     assert len(body["top3"]) == 3
     for item in body["top3"]:
         assert isinstance(item["class"], str)
         assert 0.0 <= item["confidence"] <= 1.0
+
+    # Verify DB was called
+    mock_db.add.assert_called_once()
+    mock_db.commit.assert_called_once()
 
 
 def test_environment_returns_soil_and_weather(client, monkeypatch):

@@ -1,3 +1,4 @@
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +17,10 @@ class Settings(BaseSettings):
     open_meteo_base_url: str = "https://api.open-meteo.com"
     weather_cache_ttl_hours: int = 3
     soil_cache_ttl_days: int = 30
+    vision_model_path: str = str(Path(__file__).parent / "ml_models" / "plant_disease_resnet_model.onnx")
+    vision_labels_path: str = str(Path(__file__).parent / "ml_models" / "class_names.json")
+    max_upload_size_mb: int = 10
+    confidence_floor: float = 0.0
 
 
 settings = Settings()
