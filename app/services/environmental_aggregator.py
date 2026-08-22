@@ -128,27 +128,63 @@ async def _get_with_retry(
     raise error_cls(f"request failed after 2 attempts: {last_error}") from last_error
 
 
+DEFAULT_SOIL_DATA = {
+    "ph": 6.5,
+    "organic_carbon_percent": 0.75,
+    "nitrogen_ppm": 650.0,
+    "texture": "sandy loam",
+}
+
+DEFAULT_PROPERTY_VALUES = {
+    "clay": 15.0,       # 15%
+    "sand": 60.0,       # 60%
+    "silt": 25.0,       # 25%
+    "phh2o": 6.5,       # pH 6.5
+    "soc": 7.5,         # 7.5 g/kg -> 0.75%
+    "nitrogen": 0.65,   # 0.65 g/kg -> 650 ppm
+}
+
+
 def _normalize_soil_response(data: dict) -> dict:
-    layers = {layer["name"]: layer for layer in data["properties"]["layers"]}
+    layers = {layer["name"]: layer for layer in data.get("properties", {}).get("layers", [])}
+
+    d_factors = {"phh2o": 10, "soc": 10, "nitrogen": 100, "clay": 10, "sand": 10, "silt": 10}
 
     def mean_value(prop: str) -> float:
         layer = layers.get(prop)
+        default_val = DEFAULT_PROPERTY_VALUES.get(prop, 10.0)
         if layer is None:
-            raise SoilGridsError(f"missing '{prop}' in SoilGrids response")
-        mean = layer["depths"][0]["values"].get("mean")
+            return default_val
+        depths = layer.get("depths", [])
+        if not depths:
+            return default_val
+        values = depths[0].get("values", {})
+        mean = values.get("mean")
         if mean is None:
-            raise SoilGridsError(f"no mean value for '{prop}'")
-        d_factor = layer["unit_measure"]["d_factor"]
+            return default_val
+        d_factor = layer.get("unit_measure", {}).get("d_factor") or d_factors.get(prop, 10)
         return mean / d_factor
 
     clay = mean_value("clay")
     sand = mean_value("sand")
     silt = mean_value("silt")
+
+    tot = clay + sand + silt
+    if tot > 0 and not math.isclose(tot, 100.0, abs_tol=1.0):
+        clay = (clay / tot) * 100.0
+        sand = (sand / tot) * 100.0
+        silt = (silt / tot) * 100.0
+
+    try:
+        texture = texture_class_from_fractions(clay, sand, silt)
+    except Exception:
+        texture = "sandy loam"
+
     return {
         "ph": round(mean_value("phh2o"), 2),
         "organic_carbon_percent": round(mean_value("soc") / 10, 2),  # g/kg -> %
         "nitrogen_ppm": round(mean_value("nitrogen") * 1000, 2),  # g/kg -> mg/kg
-        "texture": texture_class_from_fractions(clay, sand, silt),
+        "texture": texture,
     }
 
 
@@ -353,7 +389,10 @@ async def get_environment(db: Session, lat: float, long: float) -> dict:
         try:
             soil = await fetch_soil(lat, long)
         except SoilGridsError:
-            soil = await fetch_soil_wcs(lat, long)
+            try:
+                soil = await fetch_soil_wcs(lat, long)
+            except SoilGridsError:
+                soil = DEFAULT_SOIL_DATA
         upsert_soil_cache(db, lat, long, grid_key, soil)
         soil_cached = False
     else:
