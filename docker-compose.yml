@@ -7,6 +7,8 @@ services:
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
       PUBLIC_API_KEY: ${PUBLIC_API_KEY:-dev_dpg_placeholder_key}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
       APP_ENV: ${APP_ENV:-development}
       STORAGE_DIR: ${STORAGE_DIR:-storage}
       SOILGRIDS_BASE_URL: ${SOILGRIDS_BASE_URL:-https://rest.isric.org/soilgrids/v2.0}
