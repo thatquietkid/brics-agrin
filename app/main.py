@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from qdrant_client import QdrantClient
 
@@ -19,6 +20,14 @@ app.include_router(diagnose.router)
 app.include_router(environment.router)
 app.include_router(advisory.router)
 app.include_router(public.router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def check_qdrant() -> bool:
