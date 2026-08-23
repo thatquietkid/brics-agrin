@@ -104,6 +104,48 @@ class TestAdvisoryRoute:
             body = resp.json()
             assert body["detail"]["error"] == "environmental_data_unavailable"
 
+    def test_generate_advisory_completes_with_degraded_environment(self, client, mock_db):
+        """Day 7 graceful degradation: an unreachable-environment scenario now
+        yields labeled fallback data instead of raising, so the advisory flow
+        must complete normally on that payload."""
+        mock_env = {
+            "lat": 12.9716,
+            "long": 77.5946,
+            "grid_key": "12.97_77.59",
+            "soil": {"ph": 6.5, "texture": "sandy loam", "cached": False, "stale": False, "degraded": True},
+            "weather": {
+                "temperature_c": 25.0,
+                "rainfall_mm": 0.0,
+                "et0_mm": 4.0,
+                "daily_forecast": [],
+                "cached": False,
+                "stale": False,
+                "degraded": True,
+            },
+            "fetched_at": "2026-08-22T00:00:00Z",
+        }
+        mock_rag = {
+            "crop": "general",
+            "advisory": "Monitor fields closely.",
+            "language": "en",
+            "context_payload": {},
+            "sources": [],
+        }
+
+        with patch.object(environmental_aggregator, "get_environment", new_callable=AsyncMock) as mock_get_env, \
+             patch.object(rag_advisory, "generate_farmer_advisory", new_callable=AsyncMock) as mock_generate:
+
+            mock_get_env.return_value = mock_env
+            mock_generate.return_value = mock_rag
+
+            resp = client.post(
+                "/v1/advisory",
+                json={"lat": 12.9716, "long": 77.5946, "language": "en"},
+            )
+
+            assert resp.status_code == 200
+            assert "Monitor fields" in resp.json()["advisory"]
+
 
 def _assert_no_decimals(obj):
     assert not isinstance(obj, Decimal)

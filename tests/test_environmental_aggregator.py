@@ -6,8 +6,13 @@ import numpy as np
 import pytest
 import respx
 
-rasterio = pytest.importorskip("rasterio")
-from rasterio.io import MemoryFile
+try:  # rasterio is an optional dependency; only the WCS fallback tests need it
+    import rasterio  # noqa: F401
+    from rasterio.io import MemoryFile
+
+    HAS_RASTERIO = True
+except ImportError:
+    HAS_RASTERIO = False
 
 from app.config import settings
 from app.models.cache import SoilCache, WeatherCache
@@ -28,6 +33,8 @@ from app.services.environmental_aggregator import (
 
 
 def _make_int16_tiff(value: int) -> bytes:
+    if not HAS_RASTERIO:
+        pytest.skip("rasterio not installed")
     with MemoryFile() as mf:
         with mf.open(
             driver="GTiff",
@@ -82,7 +89,72 @@ SOILGRIDS_REST_FIXTURE = {
 }
 
 
+SOILGRIDS_ALL_NULL_FIXTURE = {
+    "type": "Feature",
+    "geometry": {"type": "Point", "coordinates": [-14.0, 14.5]},
+    "properties": {
+        "layers": [
+            {
+                "name": name,
+                "unit_measure": {"d_factor": 10},
+                "depths": [{"label": "0-5cm", "values": {"mean": None}}],
+            }
+            for name in ("clay", "sand", "silt", "phh2o", "nitrogen", "soc")
+        ]
+    },
+}
+
+SOILGRIDS_PARTIAL_NULL_FIXTURE = {
+    "type": "Feature",
+    "geometry": {"type": "Point", "coordinates": [-14.0, 14.5]},
+    "properties": {
+        "layers": [
+            {
+                "name": "clay",
+                "unit_measure": {"d_factor": 10},
+                "depths": [{"label": "0-5cm", "values": {"mean": 193}}],
+            },
+            {
+                "name": "sand",
+                "unit_measure": {"d_factor": 10},
+                "depths": [{"label": "0-5cm", "values": {"mean": 608}}],
+            },
+            {
+                "name": "silt",
+                "unit_measure": {"d_factor": 10},
+                "depths": [{"label": "0-5cm", "values": {"mean": 199}}],
+            },
+            # phh2o/nitrogen/soc missing from response entirely
+        ]
+    },
+}
+
+
 class TestFetchSoil:
+    @respx.mock
+    async def test_all_null_means_raise_soilgrids_error(self):
+        """Day 7 hardening: a 200-with-null-means response is upstream failure,
+        not success — otherwise substituted defaults get persisted as if they
+        were real measurements and the WCS fallback never triggers."""
+        respx.get(
+            "https://rest.isric.org/soilgrids/v2.0/properties/query"
+        ).mock(return_value=httpx.Response(200, json=SOILGRIDS_ALL_NULL_FIXTURE))
+
+        with pytest.raises(SoilGridsError):
+            await fetch_soil(14.5, -14.0)
+
+    @respx.mock
+    async def test_partial_null_means_still_normalize_with_defaults(self):
+        """Day 2 behavior preserved: per-property gaps fall back to defaults."""
+        respx.get(
+            "https://rest.isric.org/soilgrids/v2.0/properties/query"
+        ).mock(return_value=httpx.Response(200, json=SOILGRIDS_PARTIAL_NULL_FIXTURE))
+
+        payload = await fetch_soil(14.5, -14.0)
+
+        assert payload["ph"] == 6.5
+        assert payload["texture"] == "sandy loam"
+
     @respx.mock
     async def test_returns_normalized_soil_payload(self):
         respx.get(
@@ -414,9 +486,144 @@ class TestGetEnvironment:
             "nitrogen_ppm": 650.0,
             "texture": "sandy loam",
             "cached": False,
+            "stale": False,
+            "degraded": False,
         }
         row = db.query(SoilCache).filter_by(grid_key="14.50_-14.00").one()
         assert row.payload["ph"] == 6.5
+
+
+class TestGracefulDegradation:
+    @respx.mock
+    async def test_weather_failure_serves_expired_row_labeled_stale(self, db):
+        db.add(
+            WeatherCache(
+                lat=28.6,
+                long=77.2,
+                grid_key="28.60_77.20",
+                payload={"temperature_c": 28.0},
+                expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            )
+        )
+        db.commit()
+        respx.get("https://rest.isric.org/soilgrids/v2.0/properties/query").mock(
+            return_value=httpx.Response(200, json=SOILGRIDS_REST_FIXTURE)
+        )
+        respx.get("https://api.open-meteo.com/v1/forecast").side_effect = httpx.ConnectError(
+            "boom"
+        )
+
+        result = await get_environment(db, 28.6, 77.2)
+
+        assert result["weather"]["temperature_c"] == 28.0
+        assert result["weather"]["cached"] is True
+        assert result["weather"]["stale"] is True
+        assert result["weather"]["degraded"] is False
+        assert result["soil"]["cached"] is False
+        assert result["soil"]["stale"] is False
+
+    @respx.mock
+    async def test_soil_total_failure_serves_expired_row_labeled_stale(self, db):
+        db.add(
+            SoilCache(
+                lat=14.5,
+                long=-14.0,
+                grid_key="14.50_-14.00",
+                payload={"ph": 7.2},
+                expires_at=datetime.now(timezone.utc) - timedelta(days=40),
+            )
+        )
+        db.commit()
+        respx.get("https://rest.isric.org/soilgrids/v2.0/properties/query").mock(
+            return_value=httpx.Response(503)
+        )
+        respx.get(url__regex=r"map=%2Fmap%2F.+\.map").mock(
+            return_value=httpx.Response(503)
+        )
+        respx.get("https://api.open-meteo.com/v1/forecast").mock(
+            return_value=httpx.Response(200, json=OPEN_METEO_FIXTURE)
+        )
+
+        result = await get_environment(db, 14.5, -14.0)
+
+        assert result["soil"]["ph"] == 7.2
+        assert result["soil"]["cached"] is True
+        assert result["soil"]["stale"] is True
+        assert result["soil"]["degraded"] is False
+
+    @respx.mock
+    async def test_soil_failure_with_no_rows_serves_defaults_degraded_not_persisted(self, db):
+        respx.get("https://rest.isric.org/soilgrids/v2.0/properties/query").side_effect = (
+            httpx.ConnectError("boom")
+        )
+        respx.get(url__regex=r"map=%2Fmap%2F.+\.map").mock(
+            return_value=httpx.Response(503)
+        )
+        respx.get("https://api.open-meteo.com/v1/forecast").mock(
+            return_value=httpx.Response(200, json=OPEN_METEO_FIXTURE)
+        )
+
+        result = await get_environment(db, 14.5, -14.0)
+
+        soil = result["soil"]
+        assert set(soil) >= {"ph", "texture", "cached", "stale", "degraded"}
+        assert soil["cached"] is False
+        assert soil["stale"] is False
+        assert soil["degraded"] is True
+        assert db.query(SoilCache).filter_by(grid_key="14.50_-14.00").count() == 0
+
+    @respx.mock
+    async def test_weather_failure_with_no_rows_serves_defaults_degraded_not_persisted(self, db):
+        respx.get("https://rest.isric.org/soilgrids/v2.0/properties/query").mock(
+            return_value=httpx.Response(200, json=SOILGRIDS_REST_FIXTURE)
+        )
+        respx.get("https://api.open-meteo.com/v1/forecast").side_effect = httpx.ConnectError(
+            "boom"
+        )
+
+        result = await get_environment(db, 14.5, -14.0)
+
+        weather = result["weather"]
+        assert weather["degraded"] is True
+        assert weather["cached"] is False
+        assert weather["stale"] is False
+        assert isinstance(weather["daily_forecast"], list)
+        assert db.query(WeatherCache).filter_by(grid_key="14.50_-14.00").count() == 0
+
+    @respx.mock
+    async def test_live_fetch_wins_over_expired_rows_and_repairs_cache(self, db):
+        db.add_all(
+            [
+                SoilCache(
+                    lat=14.5,
+                    long=-14.0,
+                    grid_key="14.50_-14.00",
+                    payload={"ph": 9.9},
+                    expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+                ),
+                WeatherCache(
+                    lat=14.5,
+                    long=-14.0,
+                    grid_key="14.50_-14.00",
+                    payload={"temperature_c": 99.0},
+                    expires_at=datetime.now(timezone.utc) - timedelta(hours=6),
+                ),
+            ]
+        )
+        db.commit()
+        respx.get("https://rest.isric.org/soilgrids/v2.0/properties/query").mock(
+            return_value=httpx.Response(200, json=SOILGRIDS_REST_FIXTURE)
+        )
+        respx.get("https://api.open-meteo.com/v1/forecast").mock(
+            return_value=httpx.Response(200, json=OPEN_METEO_FIXTURE)
+        )
+
+        result = await get_environment(db, 14.5, -14.0)
+
+        assert result["soil"]["ph"] == 6.5
+        assert result["soil"]["stale"] is False
+        assert result["weather"]["temperature_c"] == 28.75
+        assert result["weather"]["stale"] is False
 
 
 class TestGetGridKey:

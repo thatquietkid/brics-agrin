@@ -14,6 +14,8 @@ class SoilSample(BaseModel):
     nitrogen_ppm: float | None = None
     texture: str | None = None
     cached: bool = False
+    stale: bool = False
+    degraded: bool = False
 
 
 class DailyForecast(BaseModel):
@@ -32,6 +34,8 @@ class WeatherSample(BaseModel):
     et0_mm: float | None = None
     daily_forecast: list[DailyForecast] = []
     cached: bool = False
+    stale: bool = False
+    degraded: bool = False
 
 
 class EnvironmentResponse(BaseModel):

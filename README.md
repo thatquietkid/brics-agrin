@@ -165,6 +165,20 @@ mocks outbound HTTP with `respx` (including the SoilGrids WCS fallback) and patc
 service layer for route-level tests. `tests/test_healthz.py` checks `/healthz` returns 503 when the
 database is unreachable (which works without Docker running).
 
+## Demo & operations
+
+- **Demo runbook** (`docs/demo-runbook.md`) — morning-of checklist, seeded demo coordinates,
+  rate-limit demo toggle, troubleshooting.
+- **Seed the demo cache** (`scripts/seed_demo_cache.py`) — fetches real soil/weather for six fixed
+  coordinates across all five BRICS regions so demos get instant responses; idempotent, fails
+  loudly offline. Re-run after any volume wipe.
+- **Graceful degradation** — upstream outages serve labeled stale data (`stale: true`) or clearly
+  marked defaults (`degraded: true`); never silently fabricated measurements.
+- **Benchmarks** (`docs/benchmarks.md`) — measured latencies vs stated targets, with caveats
+  (`scripts/benchmark.py` reproduces them against a running stack).
+- **Pitch artifacts** (`docs/pitch-deck.md`, `docs/video-shotlist.md`) — deck incl. known
+  trade-offs, and an ~8-minute recording script.
+
 ---
 
 ## Repository layout

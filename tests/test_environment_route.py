@@ -33,8 +33,8 @@ def env_payload():
     return {
         "lat": 28.6,
         "long": 77.2,
-        "soil": {**SOIL_PAYLOAD, "cached": False},
-        "weather": {**WEATHER_PAYLOAD, "cached": True},
+        "soil": {**SOIL_PAYLOAD, "cached": False, "stale": False, "degraded": False},
+        "weather": {**WEATHER_PAYLOAD, "cached": True, "stale": False, "degraded": False},
         "fetched_at": "2026-08-16T12:00:00Z",
     }
 
@@ -61,6 +61,32 @@ def test_environment_requires_lat_and_long(client):
     resp = client.get("/v1/environment")
 
     assert resp.status_code == 422
+
+
+def test_environment_serializes_stale_and_degraded_flags(client, monkeypatch):
+    payload = {
+        "lat": 28.6,
+        "long": 77.2,
+        "soil": {**SOIL_PAYLOAD, "cached": True, "stale": True, "degraded": False},
+        "weather": {**WEATHER_PAYLOAD, "cached": False, "stale": False, "degraded": True},
+        "fetched_at": "2026-08-16T12:00:00Z",
+    }
+
+    async def fake_get_environment(db, lat, long):
+        return payload
+
+    monkeypatch.setattr(environmental_aggregator, "get_environment", fake_get_environment)
+
+    resp = client.get("/v1/environment?lat=28.6&long=77.2")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["soil"]["cached"] is True
+    assert body["soil"]["stale"] is True
+    assert body["soil"]["degraded"] is False
+    assert body["weather"]["cached"] is False
+    assert body["weather"]["stale"] is False
+    assert body["weather"]["degraded"] is True
 
 
 def test_environment_maps_soilgrids_error_to_503(client, monkeypatch):

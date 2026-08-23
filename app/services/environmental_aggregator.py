@@ -144,6 +144,17 @@ DEFAULT_PROPERTY_VALUES = {
     "nitrogen": 0.65,   # 0.65 g/kg -> 650 ppm
 }
 
+# Terminal graceful-degradation payload for weather (matches the normalized
+# Open-Meteo shape). Labeled degraded=True when served; never persisted.
+DEFAULT_WEATHER_DATA = {
+    "temperature_c": 25.0,
+    "humidity_percent": None,
+    "rainfall_mm": 0.0,
+    "soil_moisture_percent": None,
+    "et0_mm": 4.0,
+    "daily_forecast": [],
+}
+
 
 def _normalize_soil_response(data: dict) -> dict:
     layers = {layer["name"]: layer for layer in data.get("properties", {}).get("layers", [])}
@@ -191,7 +202,11 @@ def _normalize_soil_response(data: dict) -> dict:
 async def fetch_soil(lat: float, long: float) -> dict:
     """Fetch soil properties for a point from the SoilGrids v2 REST API.
 
-    Raises `SoilGridsError` when the upstream cannot be reached.
+    Raises `SoilGridsError` when the upstream cannot be reached, returns a
+    non-200 status, or responds 200 with null means for every requested
+    property (treated as "no data here", so callers fall back to WCS /
+    stale cache / labeled defaults instead of persisting substituted
+    values as if they were real measurements).
     """
     url = f"{settings.soilgrids_base_url}/properties/query"
     params = {
@@ -204,7 +219,17 @@ async def fetch_soil(lat: float, long: float) -> dict:
     resp = await _get_with_retry(url, params, error_cls=SoilGridsError)
     if resp.status_code != 200:
         raise SoilGridsError(f"SoilGrids returned HTTP {resp.status_code}")
-    return _normalize_soil_response(resp.json())
+    data = resp.json()
+    layers = data.get("properties", {}).get("layers", [])
+    means = [
+        layer.get("depths", [{}])[0].get("values", {}).get("mean")
+        if layer.get("depths")
+        else None
+        for layer in layers
+    ]
+    if means and all(m is None for m in means):
+        raise SoilGridsError("SoilGrids returned null means for all requested properties")
+    return _normalize_soil_response(data)
 
 
 WCS_BASE_URL = "https://maps.isric.org/mapserv"
@@ -325,11 +350,36 @@ def get_cached_soil(db: Session, grid_key: str) -> SoilCache | None:
     return db.scalar(stmt)
 
 
+def get_stale_soil(db: Session, grid_key: str) -> SoilCache | None:
+    """Return the most recent soil cache row for `grid_key` regardless of expiry.
+
+    Used only as graceful degradation when live upstreams are unreachable.
+    """
+    stmt = (
+        select(SoilCache)
+        .where(SoilCache.grid_key == grid_key)
+        .order_by(SoilCache.fetched_at.desc())
+        .limit(1)
+    )
+    return db.scalar(stmt)
+
+
 def get_cached_weather(db: Session, grid_key: str) -> WeatherCache | None:
     """Return the most recent non-expired weather cache row for `grid_key`, if any."""
     stmt = (
         select(WeatherCache)
         .where(WeatherCache.grid_key == grid_key, WeatherCache.expires_at > func.now())
+        .order_by(WeatherCache.fetched_at.desc())
+        .limit(1)
+    )
+    return db.scalar(stmt)
+
+
+def get_stale_weather(db: Session, grid_key: str) -> WeatherCache | None:
+    """Return the most recent weather cache row for `grid_key` regardless of expiry."""
+    stmt = (
+        select(WeatherCache)
+        .where(WeatherCache.grid_key == grid_key)
         .order_by(WeatherCache.fetched_at.desc())
         .limit(1)
     )
@@ -376,44 +426,80 @@ def upsert_weather_cache(
 
 
 async def get_environment(db: Session, lat: float, long: float) -> dict:
-    """Assemble the environment payload, reading from or writing to the cache.
+    """Assemble the environment payload with layered graceful degradation.
 
-    Soil uses the SoilGrids REST API with a WCS mapserver fallback; weather
-    uses Open-Meteo. Each section flags `cached` and is stored under a shared
-    grid key.
+    Per section (soil / weather):
+    1. Fresh cache hit -> serve (`cached=True`).
+    2. Cache miss -> live fetch; on success serve and persist (`cached=False`).
+    3. Live fetch failure -> serve most recent cached row regardless of expiry,
+       labeled `stale=True`.
+    4. No cached row at all -> serve labeled static defaults (`degraded=True`),
+       never persisted, so a transient outage cannot poison the cache.
+
+    Raises nothing for upstream failures; only infrastructure errors (e.g. the
+    database being down) propagate to the caller.
     """
     grid_key = get_grid_key(lat, long)
 
     soil_row = get_cached_soil(db, grid_key)
-    if soil_row is None:
+    if soil_row is not None:
+        soil = dict(soil_row.payload)
+        soil_cached, soil_stale, soil_degraded = True, False, False
+    else:
+        soil = None
         try:
             soil = await fetch_soil(lat, long)
         except SoilGridsError:
             try:
                 soil = await fetch_soil_wcs(lat, long)
             except SoilGridsError:
-                soil = DEFAULT_SOIL_DATA
-        upsert_soil_cache(db, lat, long, grid_key, soil)
-        soil_cached = False
-    else:
-        soil = soil_row.payload
-        soil_cached = True
+                pass
+        if soil is not None:
+            upsert_soil_cache(db, lat, long, grid_key, soil)
+            soil_cached, soil_stale, soil_degraded = False, False, False
+        else:
+            stale_row = get_stale_soil(db, grid_key)
+            if stale_row is not None:
+                soil = dict(stale_row.payload)
+                soil_cached, soil_stale, soil_degraded = True, True, False
+            else:
+                soil = dict(DEFAULT_SOIL_DATA)
+                soil_cached, soil_stale, soil_degraded = False, False, True
 
     weather_row = get_cached_weather(db, grid_key)
-    if weather_row is None:
-        weather = await fetch_weather(lat, long)
-        upsert_weather_cache(db, lat, long, grid_key, weather)
-        weather_cached = False
+    if weather_row is not None:
+        weather = dict(weather_row.payload)
+        weather_cached, weather_stale, weather_degraded = True, False, False
     else:
-        weather = weather_row.payload
-        weather_cached = True
+        try:
+            weather = await fetch_weather(lat, long)
+            upsert_weather_cache(db, lat, long, grid_key, weather)
+            weather_cached, weather_stale, weather_degraded = False, False, False
+        except OpenMeteoError:
+            stale_row = get_stale_weather(db, grid_key)
+            if stale_row is not None:
+                weather = dict(stale_row.payload)
+                weather_cached, weather_stale, weather_degraded = True, True, False
+            else:
+                weather = dict(DEFAULT_WEATHER_DATA)
+                weather_cached, weather_stale, weather_degraded = False, False, True
 
     return {
         "lat": lat,
         "long": long,
         "grid_key": grid_key,
-        "soil": {**soil, "cached": soil_cached},
-        "weather": {**weather, "cached": weather_cached},
+        "soil": {
+            **soil,
+            "cached": soil_cached,
+            "stale": soil_stale,
+            "degraded": soil_degraded,
+        },
+        "weather": {
+            **weather,
+            "cached": weather_cached,
+            "stale": weather_stale,
+            "degraded": weather_degraded,
+        },
         "fetched_at": datetime.now(timezone.utc),
     }
 
